@@ -7,34 +7,37 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
 )
 
 type Draft struct {
-	ExtraInfo struct {
-		SubtitleFragmentInfoList []Fragment `json:"subtitle_fragment_info_list"`
-	} `json:"extra_info"`
+	Materials struct {
+		Texts []Texts `json:"texts"`
+	}
+	Tracks []Tracks `json:"tracks"`
 }
 
-type Fragment struct {
-	StartTime         int64  `json:"start_time"`
-	EndTime           int64  `json:"end_time"`
-	SubtitleCacheInfo string `json:"subtitle_cache_info"`
+type Texts struct {
+	ID            string `json:"id"`
+	RecognizeText string `json:"recognize_text"`
+	Type          string `json:"type"`
 }
 
-type CacheInfo struct {
-	SentenceList []Sentence `json:"sentence_list"`
+type TargetTimerange struct {
+	Duration int64 `json:"duration"`
+	Start    int64 `json:"start"`
 }
 
-type Sentence struct {
-	Text string `json:"text"`
+type Segments struct {
+	MaterialID      string          `json:"material_id"`
+	TargetTimerange TargetTimerange `json:"target_timerange"`
+}
+
+type Tracks struct {
+	Segments []Segments `json:"segments"`
+	Type     string     `json:"type"`
 }
 
 func formatTime(us int64) string {
-	if us < 0 {
-		us = 0
-	}
-
 	ms := us / 1000
 	h := ms / 3600000
 	m := (ms % 3600000) / 60000
@@ -44,56 +47,29 @@ func formatTime(us int64) string {
 	return fmt.Sprintf("%02d:%02d:%02d,%03d", h, m, s, msPart)
 }
 
-func mergeSentenceText(sentences []Sentence) string {
-	var b strings.Builder
-
-	for _, sentence := range sentences {
-		text := strings.TrimSpace(sentence.Text)
-		if text == "" {
-			continue
-		}
-		b.WriteString(text)
-	}
-
-	return b.String()
-}
-
-func writeSRT(draft Draft, w *bufio.Writer, verbose bool) (count int, invalidCacheCount int, err error) {
+func writeSRT(segments []Segments, textMap map[string]string, w *bufio.Writer, verbose bool) error {
 	index := 1
-
-	for _, frag := range draft.ExtraInfo.SubtitleFragmentInfoList {
-		if frag.SubtitleCacheInfo == "" {
+	for _, segment := range segments {
+		text, ok := textMap[segment.MaterialID]
+		if !ok {
 			continue
 		}
 
-		if frag.EndTime < frag.StartTime {
-			continue
-		}
+		startStr := formatTime(segment.TargetTimerange.Start)
+		endStr := formatTime(segment.TargetTimerange.Start + segment.TargetTimerange.Duration)
 
-		var cache CacheInfo
-		if unmarshalErr := json.Unmarshal([]byte(frag.SubtitleCacheInfo), &cache); unmarshalErr != nil {
-			invalidCacheCount++
-			continue
-		}
-
-		text := mergeSentenceText(cache.SentenceList)
-		if text == "" {
-			continue
-		}
-
-		if _, err = fmt.Fprintf(w, "%d\n%s --> %s\n%s\n\n", index, formatTime(frag.StartTime), formatTime(frag.EndTime), text); err != nil {
-			return count, invalidCacheCount, err
+		if _, err := fmt.Fprintf(w, "%d\n%s --> %s\n%s\n\n", index, startStr, endStr, text); err != nil {
+			return err
 		}
 
 		if verbose {
-			log.Printf("[%d] %d -> %d | %s", index, frag.StartTime, frag.EndTime, text)
+			log.Printf("[%d] %s -> %s | %s", index, startStr, endStr, text)
 		}
 
 		index++
-		count++
 	}
 
-	return count, invalidCacheCount, nil
+	return nil
 }
 
 func main() {
@@ -102,31 +78,41 @@ func main() {
 	verbose := flag.Bool("v", false, "输出每条字幕的处理日志")
 	flag.Parse()
 
-	data, err := os.ReadFile(*input)
+	inputFile, err := os.Open(*input)
 	if err != nil {
 		log.Fatalf("读取输入文件失败 (%s): %v", *input, err)
 	}
+	defer inputFile.Close()
 
-	var draft Draft
-	if err := json.Unmarshal(data, &draft); err != nil {
+	draft := Draft{}
+	if err := json.NewDecoder(inputFile).Decode(&draft); err != nil {
 		log.Fatalf("解析 JSON 失败 (%s): %v", *input, err)
 	}
 
-	file, err := os.Create(*output)
+	outputFile, err := os.Create(*output)
 	if err != nil {
 		log.Fatalf("创建输出文件失败 (%s): %v", *output, err)
 	}
-	defer file.Close()
+	defer outputFile.Close()
 
-	writer := bufio.NewWriter(file)
-	count, invalidCacheCount, err := writeSRT(draft, writer, *verbose)
-	if err != nil {
-		log.Fatalf("写入 SRT 失败 (%s): %v", *output, err)
+	textMap := make(map[string]string, len(draft.Materials.Texts))
+	for _, text := range draft.Materials.Texts {
+		textMap[text.ID] = text.RecognizeText
+	}
+
+	writer := bufio.NewWriter(outputFile)
+
+	for _, track := range draft.Tracks {
+		if track.Type == "text" {
+			if err = writeSRT(track.Segments, textMap, writer, *verbose); err != nil {
+				log.Fatalf("写入 SRT 失败 (%s): %v", *output, err)
+			}
+		}
 	}
 
 	if err := writer.Flush(); err != nil {
 		log.Fatalf("刷新输出缓冲失败 (%s): %v", *output, err)
 	}
 
-	log.Printf("SRT 生成完成: %s (条目=%d, 无效subtitle_cache_info=%d)", *output, count, invalidCacheCount)
+	log.Println("SRT 生成完成")
 }
