@@ -47,8 +47,8 @@ func formatTime(us int64) string {
 	return fmt.Sprintf("%02d:%02d:%02d,%03d", h, m, s, msPart)
 }
 
-func writeSRT(segments []Segments, textMap map[string]string, w *bufio.Writer, verbose bool) error {
-	index := 1
+func writeSRT(segments []Segments, textMap map[string]string, w *bufio.Writer, verbose bool, startIndex int) (int, error) {
+	index := startIndex
 	for _, segment := range segments {
 		text, ok := textMap[segment.MaterialID]
 		if !ok {
@@ -59,7 +59,7 @@ func writeSRT(segments []Segments, textMap map[string]string, w *bufio.Writer, v
 		endStr := formatTime(segment.TargetTimerange.Start + segment.TargetTimerange.Duration)
 
 		if _, err := fmt.Fprintf(w, "%d\n%s --> %s\n%s\n\n", index, startStr, endStr, text); err != nil {
-			return err
+			return index, err
 		}
 
 		if verbose {
@@ -69,7 +69,7 @@ func writeSRT(segments []Segments, textMap map[string]string, w *bufio.Writer, v
 		index++
 	}
 
-	return nil
+	return index, nil
 }
 
 func main() {
@@ -101,10 +101,12 @@ func main() {
 	}
 
 	writer := bufio.NewWriter(outputFile)
+	index := 1
 
 	for _, track := range draft.Tracks {
 		if track.Type == "text" {
-			if err = writeSRT(track.Segments, textMap, writer, *verbose); err != nil {
+			index, err = writeSRT(track.Segments, textMap, writer, *verbose, index)
+			if err != nil {
 				log.Fatalf("写入 SRT 失败 (%s): %v", *output, err)
 			}
 		}
